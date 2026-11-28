@@ -1,0 +1,6 @@
+{
+  "appId": "com.buyline.app",
+  "appName": "Buyline",
+  "webDir": "www",
+  "android": { "allowMixedContent": false }
+}
