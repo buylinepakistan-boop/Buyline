@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<script>
+/* APK fix: native share (with photo), loading spinner, slow-network notice (Capacitor Android) */
+(function(){
+  var LIVE="https://buyline.netlify.app";
+  try{
+    var C=window.Capacitor;
+    if(!C||!C.isNativePlatform||!C.isNativePlatform()) return;
+    try{
+      var s=localStorage.getItem("bl5_shareUrl");
+      if(!s||s.indexOf("http")!==0||s.indexOf("localhost")>-1) localStorage.setItem("bl5_shareUrl",LIVE);
+    }catch(e){}
+    var fix=function(t){return typeof t==="string"?t.split("https://localhost").join(LIVE):t;};
+    var plug=function(n,m,o){
+      var P=C.Plugins&&C.Plugins[n];
+      if(P&&P[m]) return P[m](o);
+      return C.nativePromise(n,m,o);
+    };
+
+    /* ---- loading spinner + slow message ---- */
+    var cnt=0,showT=null,slowT=null,box=null,lbl=null;
+    function build(){
+      if(box||!document.body) return;
+      var st=document.createElement("style");
+      st.textContent="@keyframes blspin{to{transform:rotate(360deg)}}";
+      document.head.appendChild(st);
+      box=document.createElement("div");
+      box.style.cssText="position:fixed;inset:0;z-index:2147483000;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.35)";
+      box.innerHTML='<div style="background:#fff;border-radius:14px;padding:22px 26px;text-align:center;max-width:78%;font-family:sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25)"><div style="width:34px;height:34px;margin:0 auto 12px;border:4px solid #e5e5e5;border-top-color:#111;border-radius:50%;animation:blspin .8s linear infinite"></div><div id="bl-busy-lbl" style="font-size:14px;font-weight:700;color:#111">Loading...</div></div>';
+      document.body.appendChild(box);
+      lbl=box.querySelector("#bl-busy-lbl");
+    }
+    function busyShow(msg){
+      cnt++;
+      if(cnt>1) return;
+      showT=setTimeout(function(){
+        build(); if(!box) return;
+        lbl.textContent=msg||"Loading...";
+        box.style.display="flex";
+        slowT=setTimeout(function(){ lbl.textContent="Network slow hai, thora intezar karein..."; },5000);
+      },300);
+    }
+    function busyHide(){
+      cnt=Math.max(0,cnt-1);
+      if(cnt>0) return;
+      clearTimeout(showT); clearTimeout(slowT);
+      if(box) box.style.display="none";
+    }
+
+    /* image downloads (used by share) show the spinner */
+    var of=window.fetch;
+    var imgRe=/\.(jpe?g|png|webp|gif)(\?|$)|res\.cloudinary\.com/i;
+    window.fetch=function(u){
+      var url=typeof u==="string"?u:((u&&u.url)||"");
+      if(!url||/^data:/i.test(url)||!imgRe.test(url)) return of.apply(this,arguments);
+      busyShow("Photo load ho rahi hai...");
+      return of.apply(this,arguments).then(function(r){busyHide();return r;},function(e){busyHide();errToast("Photo download fail: "+(e&&e.message||e));throw e;});
+    };
+
+    function errToast(msg){
+      if(!document.body) return;
+      var t=document.createElement("div");
+      t.textContent=msg;
+      t.style.cssText="position:fixed;bottom:80px;left:50%;transform:translateX(-50%);z-index:2147483001;background:#b91c1c;color:#fff;padding:10px 14px;border-radius:10px;font:600 12px sans-serif;max-width:92%;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.3)";
+      document.body.appendChild(t);
+      setTimeout(function(){ if(t.parentNode) t.parentNode.removeChild(t); },9000);
+    }
+    window.__blErr=errToast;
+    /* ---- native share, with photo ---- */
+    var toB64=function(file){
+      return new Promise(function(res,rej){
+        var r=new FileReader();
+        r.onload=function(){res(String(r.result).split(",")[1]);};
+        r.onerror=function(){rej(r.error);};
+        r.readAsDataURL(file);
+      });
+    };
+    navigator.canShare=function(d){
+      if(d&&d.files&&d.files.length){
+        var ok=!!(C.isPluginAvailable&&C.isPluginAvailable("Filesystem"));
+        if(!ok) errToast("Photo share plugin (Filesystem) nahi mila - package.json upload karein");
+        return ok;
+      }
+      return true;
+    };
+    navigator.share=function(d){
+      d=d||{};
+      var text=fix(d.text),url=fix(d.url);
+      busyShow("Share ho raha hai...");
+      var job;
+      if(d.files&&d.files.length){
+        var f=d.files[0];
+        var ext=(f.type||"").indexOf("png")>-1?"png":"jpg";
+        job=toB64(f).then(function(b64){
+          return plug("Filesystem","writeFile",{path:"bl_share/p"+Date.now()+"."+ext,data:b64,directory:"CACHE",recursive:true});
+        }).then(function(r){
+          var t=text||"";
+          if(url&&t.indexOf(url)<0) t=(t?t+"\n":"")+url;
+          return plug("Share","share",{title:d.title,text:t,files:[r.uri],dialogTitle:"Share"});
+        }).catch(function(e){
+          if(e&&/cancel/i.test(String(e.message||e))) return;
+          errToast("Photo share fail: "+(e&&e.message||e));
+          return plug("Share","share",{title:d.title,text:text,url:(url&&text&&text.indexOf(url)>-1)?undefined:url,dialogTitle:"Share"});
+        });
+      }else{
+        job=plug("Share","share",{title:d.title,text:text,url:(url&&text&&text.indexOf(url)>-1)?undefined:url,dialogTitle:"Share"});
+      }
+      return job.then(function(r){busyHide();return r;},function(e){
+        busyHide();
+        if(e&&/cancel/i.test(String(e.message||e))) return;
+        throw e;
+      });
+    };
+
+    /* ---- slow network notice ---- */
+    var conn=navigator.connection||navigator.mozConnection||navigator.webkitConnection;
+    var lastToast=0;
+    function toast(msg){
+      if(!document.body) return;
+      var n=Date.now(); if(n-lastToast<15000) return; lastToast=n;
+      var t=document.createElement("div");
+      t.textContent=msg;
+      t.style.cssText="position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483001;background:#b45309;color:#fff;padding:10px 16px;border-radius:10px;font:600 13px sans-serif;max-width:90%;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.3)";
+      document.body.appendChild(t);
+      setTimeout(function(){ if(t.parentNode) t.parentNode.removeChild(t); },4500);
+    }
+    function chk(){
+      var ty=conn&&conn.effectiveType;
+      if(ty==="slow-2g"||ty==="2g"||(conn&&conn.downlink&&conn.downlink<0.4)) toast("Network slow hai, loading mein waqt lag sakta hai");
+    }
+    if(conn){
+      if(conn.addEventListener) conn.addEventListener("change",chk);
+      window.addEventListener("load",function(){setTimeout(chk,1500);});
+    }
+  }catch(e){}
+})();
+</script>
+
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=5, viewport-fit=cover" />
+<title>Buyline — Pakistan's #1 Online Shopping Destination</title>
+<meta name="description" content="Buyline — Pakistan's #1 Premium Online Shopping Store. Fashion, Electronics & More." />
+<meta name="theme-color" content="#111111" />
+<link rel="icon" href="./buyline-favicon.png" type="image/png" />
+<link rel="apple-touch-icon" href="./buyline-icon-192.png" />
+<!-- Static manifest file (not JS-injected via blob:) so installability checks and
+     home-screen icon fetching work reliably across all browsers, even before the
+     app's JS has run. Icon sizes below match the actual PNG dimensions exactly —
+     browsers silently skip a manifest icon whose declared "sizes" doesn't match
+     the real file, which is why the app icon could disappear on install. -->
+<link rel="manifest" href="./manifest.json" />
+
+<!-- Warm up the two external origins the app actually needs (React + Firebase) as
+     early as possible. This shaves the DNS+TLS handshake time off a slow mobile
+     connection before the module script even asks for them. -->
+<link rel="preconnect" href="https://esm.sh" crossorigin />
+<link rel="dns-prefetch" href="https://esm.sh" />
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+<link rel="dns-prefetch" href="https://www.gstatic.com" />
+
+<!-- Start fetching React + Firebase in parallel with the app bundle itself,
+     instead of waiting for buyline.bundle.js to download+execute before even
+     starting those requests. This is a real, measurable head start on slow
+     connections — the browser fetches all of these concurrently right from
+     HTML parse time. -->
+<link rel="modulepreload" href="https://esm.sh/react@18.3.1" crossorigin="anonymous" />
+<link rel="modulepreload" href="https://esm.sh/react-dom@18.3.1?external=react" crossorigin="anonymous" />
+<link rel="modulepreload" href="https://esm.sh/react-dom@18.3.1/client?external=react" crossorigin="anonymous" />
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.14.0/firebase-app.js" crossorigin="anonymous" />
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.14.0/firebase-firestore.js" crossorigin="anonymous" />
+
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  * { box-sizing: border-box; }
+
+  #bl-loader {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: #ffffff;
+    transition: opacity .32s ease;
+    font-family: 'Helvetica Neue', Helvetica, Arial, system-ui, sans-serif;
+  }
+  .bl-card { width: 100%; max-width: 300px; text-align: center; }
+  .bl-logo-wrap { position: relative; width: 96px; height: 96px; margin: 0 auto 22px; display: flex; align-items: center; justify-content: center; }
+  .bl-logo-wrap::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 1.5px solid #e5e5e5;
+    animation: bl-ring 2.2s ease-out infinite;
+  }
+  .bl-logo { width: 72px; height: 72px; display: block; animation: bl-pulse 2.2s ease-in-out infinite; }
+  .bl-name {
+    font-size: 26px;
+    font-weight: 900;
+    letter-spacing: 7px;
+    text-indent: 7px;
+    color: #111111;
+    text-transform: uppercase;
+    line-height: 1.1;
+  }
+  .bl-tagline {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 2.4px;
+    text-indent: 2.4px;
+    color: #707072;
+    text-transform: uppercase;
+    margin: 8px 0 30px;
+  }
+  #bl-status-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+    color: #111111;
+    text-transform: uppercase;
+    min-height: 32px;
+    line-height: 1.4;
+    margin-bottom: 12px;
+    transition: color .3s ease;
+  }
+  #bl-status-label.bl-status-slow { color: #707072; }
+  .bl-progress-track { height: 3px; border-radius: 3px; background: #ececec; overflow: hidden; margin-bottom: 10px; }
+  #bl-progress-fill {
+    height: 100%;
+    width: 6%;
+    border-radius: 3px;
+    background: linear-gradient(90deg, #111111 0%, #555555 50%, #111111 100%);
+    background-size: 200% 100%;
+    animation: bl-shimmer 1.4s linear infinite;
+    transition: width .4s ease;
+  }
+  #bl-percent { font-size: 11px; font-weight: 500; color: #707072; }
+  .bl-footer-note {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+    text-align: center;
+    font-size: 11px;
+    letter-spacing: .6px;
+    color: #9e9ea0;
+  }
+
+  .bl-retry-wrap { margin-top: 28px; }
+  .bl-retry-note { font-size: 12px; color: #707072; margin-bottom: 14px; line-height: 1.5; }
+  .bl-retry-btn {
+    background: #111111;
+    color: #ffffff;
+    border: none;
+    padding: 14px 32px;
+    border-radius: 30px;
+    font-weight: 500;
+    font-size: 14px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .bl-retry-btn:active { background: #707072; }
+
+  @keyframes bl-pulse { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1); } }
+  @keyframes bl-ring { 0% { transform: scale(.82); opacity: .9; } 100% { transform: scale(1.18); opacity: 0; } }
+  @keyframes bl-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    #bl-loader, #bl-progress-fill { transition: none; }
+    .bl-logo, .bl-logo-wrap::before, #bl-progress-fill { animation: none; }
+  }
+
+  /* Hide Netlify branding badge */
+  [data-netlify-badge],
+  a[href*="netlify.com"],
+  img[src*="netlify"] {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@18.3.1",
+    "react-dom": "https://esm.sh/react-dom@18.3.1?external=react",
+    "react-dom/client": "https://esm.sh/react-dom@18.3.1/client?external=react"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="bl-loader">
+  <div class="bl-card">
+    <div class="bl-logo-wrap">
+      <img class="bl-logo" src="./buyline-logo-card.webp" alt="Buyline" width="72" height="72" onerror="this.style.display='none'" />
+    </div>
+    <div class="bl-name">Buyline</div>
+    <div class="bl-tagline">Shop · Style · Simplify</div>
+    <div id="bl-status-label">Loading...</div>
+    <div class="bl-progress-track"><div id="bl-progress-fill"></div></div>
+    <div id="bl-percent">6%</div>
+
+    <div class="bl-retry-wrap" id="bl-retry-wrap" hidden>
+      <div class="bl-retry-note">Please check your internet connection.</div>
+      <button class="bl-retry-btn" id="bl-retry-btn" type="button">Try Again</button>
+    </div>
+  </div>
+  <div class="bl-footer-note">Pakistan's #1 Online Store</div>
+</div>
+
+<div id="root"></div>
+
+<noscript>
+  <div style="position:fixed;inset:0;z-index:100000;background:#ffffff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:sans-serif;color:#152335;">
+    Please enable JavaScript in your browser to use Buyline.
+  </div>
+</noscript>
+
+<script>
+(function () {
+  // ── Boot orchestration ──────────────────────────────────────────────
+  // Owns the loading screen shown above: real-milestone progress, a
+  // reassuring message if the network is slow, and an automatic-then-manual
+  // retry path if the app script genuinely fails to load — instead of the
+  // page silently hanging or dying with no way forward.
+  var MAX_ATTEMPTS = 2;         // 1 automatic silent retry, then manual button
+  var SOFT_TIMEOUT_MS = 10000;  // switch to a reassuring "network slow" message
+  var HARD_TIMEOUT_MS = 26000;  // consider this attempt failed
+
+  // Attempt count lives in the URL (not sessionStorage/localStorage) so a
+  // reload-based retry works even in private-browsing modes that block
+  // storage — and a parse failure safely defaults to "stop retrying" rather
+  // than risking an infinite reload loop.
+  function getAttempt() {
+    try {
+      var m = window.location.search.match(/[?&]blattempt=(\d+)/);
+      var n = m ? parseInt(m[1], 10) : 1;
+      return n >= 1 ? n : MAX_ATTEMPTS;
+    } catch (e) { return MAX_ATTEMPTS; }
+  }
+  function reloadAtAttempt(n) {
+    try {
+      var url = new URL(window.location.href);
+      url.searchParams.set("blattempt", String(n));
+      window.location.replace(url.toString());
+    } catch (e) {
+      window.location.reload();
+    }
+  }
+  function clearAttemptFromURL() {
+    try {
+      var url = new URL(window.location.href);
+      if (url.searchParams.has("blattempt")) {
+        url.searchParams.delete("blattempt");
+        window.history.replaceState({}, "", url.toString());
+      }
+    } catch (e) {}
+  }
+
+  var attempt = getAttempt();
+  var mounted = false;      // React mounted (script downloaded + ran)
+  var dataReady = false;    // real Firebase products data has actually arrived
+  var progress = 4;
+  var softTimer, hardTimer;
+
+  var fillEl = document.getElementById("bl-progress-fill");
+  var pctEl = document.getElementById("bl-percent");
+  var statusEl = document.getElementById("bl-status-label");
+  var retryWrap = document.getElementById("bl-retry-wrap");
+  var retryBtn = document.getElementById("bl-retry-btn");
+  var loaderEl = document.getElementById("bl-loader");
+
+  function setProgress(p) {
+    progress = Math.max(progress, Math.min(100, p));
+    if (fillEl) fillEl.style.width = progress.toFixed(0) + "%";
+    if (pctEl) pctEl.textContent = Math.round(progress) + "%";
+  }
+  function clearTimers() {
+    clearTimeout(softTimer); clearTimeout(hardTimer);
+  }
+  function showRetryUI() {
+    clearTimers();
+    if (statusEl) { statusEl.textContent = "Taking longer than usual"; statusEl.classList.add("bl-status-slow"); }
+    if (retryWrap) retryWrap.hidden = false;
+  }
+  function onLoadFailure() {
+    if (dataReady) return;
+    if (attempt < MAX_ATTEMPTS) {
+      reloadAtAttempt(attempt + 1);
+    } else {
+      showRetryUI();
+    }
+  }
+  function hideLoader() {
+    var hide = function () {
+      if (loaderEl && loaderEl.parentNode) {
+        loaderEl.style.opacity = "0";
+        setTimeout(function () { if (loaderEl && loaderEl.parentNode) loaderEl.remove(); }, 320);
+      }
+    };
+    setTimeout(hide, 200);
+    // Defensive redundancy: if for any reason the loader is somehow still
+    // in the DOM a few seconds after this (e.g. something else on the page
+    // interfered with the timer above), force it gone outright rather than
+    // leaving the real app permanently hidden behind the loading card.
+    setTimeout(function () {
+      if (loaderEl && loaderEl.parentNode) { loaderEl.style.transition = "none"; loaderEl.style.display = "none"; }
+    }, 4000);
+  }
+
+  // ── Real milestones (called from Buyline.jsx, not a fake timer-based guess) ──
+  // 1. __blAppMounted  → React has mounted/painted (script downloaded + ran)
+  // 2. __blFbConnected → Firebase SDK connected, about to fetch store data
+  // 3. __blDataReady   → products data has actually arrived (or a safe fallback
+  //                      kicked in after real data genuinely failed to arrive) —
+  //                      THIS is what hides the card, not just "React exists"
+  window.__blAppMounted = function () {
+    mounted = true;
+    setProgress(45);
+    if (statusEl) { statusEl.textContent = "Starting up..."; }
+  };
+  window.__blFbConnected = function () {
+    setProgress(70);
+    if (statusEl) { statusEl.textContent = "Connected — loading products..."; }
+  };
+  window.__blDataReady = function () {
+    if (dataReady) return;
+    dataReady = true;
+    clearTimers();
+    clearAttemptFromURL();
+    setProgress(100);
+    if (statusEl) { statusEl.textContent = "Ready"; statusEl.classList.remove("bl-status-slow"); }
+    hideLoader();
+  };
+
+  if (retryBtn) retryBtn.addEventListener("click", function () {
+    reloadAtAttempt(1);
+  });
+
+  softTimer = setTimeout(function () {
+    if (!dataReady && statusEl) {
+      statusEl.textContent = "Slow network — please wait...";
+      statusEl.classList.add("bl-status-slow");
+    }
+  }, SOFT_TIMEOUT_MS);
+  hardTimer = setTimeout(onLoadFailure, HARD_TIMEOUT_MS);
+
+  // Exposed so the main script's own onerror attribute can report a hard failure
+  // immediately (script 404 / network error) rather than waiting out the full timeout.
+  window.__blOnLoadError = onLoadFailure;
+})();
+</script>
+
+<script type="module" src="./buyline.bundle.js" onerror="window.__blOnLoadError && window.__blOnLoadError()"></script>
+
+</body>
+</html>
