@@ -6,6 +6,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,6 +22,15 @@ jobs:
           mkdir www
           cp index.html manifest.json sw.js buyline.bundle.js *.png *.webp www/
       - run: npm install
+      - name: Local bundle (React + Firebase APK ke andar, fast load)
+        run: |
+          (
+            npm install --no-save esbuild@0.24.2 react@18.3.1 react-dom@18.3.1 firebase@12.14.0 &&
+            sed -e 's#https://www.gstatic.com/firebasejs/12.14.0/firebase-app.js#firebase/app#g' -e 's#https://www.gstatic.com/firebasejs/12.14.0/firebase-firestore.js#firebase/firestore#g' buyline.bundle.js > app.src.js &&
+            npx esbuild app.src.js --bundle --format=esm --minify --target=chrome90 '--define:process.env.NODE_ENV="production"' --outfile=www/buyline.bundle.js &&
+            sed -i '/<script type="importmap">/,/<\/script>/d' www/index.html &&
+            sed -i '/rel="modulepreload"/d' www/index.html
+          ) && echo "LOCAL BUNDLE OK" || echo "LOCAL BUNDLE FAILED - purana CDN tareeqa use hoga"
       - run: npx cap add android
       - name: Buyline icon lagao
         run: |
@@ -33,10 +44,30 @@ jobs:
             done
           done
       - run: npx cap sync android
-      - name: Build debug APK
-        working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug
+      - name: Build + sign APK
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          cd android && chmod +x gradlew && cd ..
+          if [ -n "$KS_B64" ]; then
+            (cd android && ./gradlew assembleRelease)
+            echo "$KS_B64" | base64 -d > buyline.keystore
+            BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+            $BT/zipalign -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+            $BT/apksigner sign --ks buyline.keystore --ks-key-alias buyline --ks-pass env:KS_PASS --key-pass env:KS_PASS --out Buyline.apk aligned.apk
+            $BT/apksigner verify Buyline.apk
+          else
+            (cd android && ./gradlew assembleDebug)
+            cp android/app/build/outputs/apk/debug/app-debug.apk Buyline.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: Buyline-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: Buyline.apk
+      - name: APK ka seedha download link (zip ke bagair)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Buyline APK ${{ github.run_number }}
+          files: Buyline.apk
