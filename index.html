@@ -2,6 +2,32 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<script>
+/* APK fix: phone share menu + live site link (Capacitor Android) */
+(function(){
+  var LIVE="https://buyline.netlify.app";
+  try{
+    var C=window.Capacitor;
+    if(!C||!C.isNativePlatform||!C.isNativePlatform()) return;
+    try{
+      var s=localStorage.getItem("bl5_shareUrl");
+      if(!s||s.indexOf("http")!==0||s.indexOf("localhost")>-1) localStorage.setItem("bl5_shareUrl",LIVE);
+    }catch(e){}
+    var fix=function(t){return typeof t==="string"?t.split("https://localhost").join(LIVE):t;};
+    var call=function(o){
+      var S=C.Plugins&&C.Plugins.Share;
+      if(S&&S.share) return S.share(o);
+      return C.nativePromise("Share","share",o);
+    };
+    navigator.share=function(d){
+      d=d||{};
+      return call({title:d.title,text:fix(d.text),url:fix(d.url),dialogTitle:"Share"});
+    };
+    navigator.canShare=function(d){return !(d&&d.files&&d.files.length);};
+  }catch(e){}
+})();
+</script>
+
 <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=5, viewport-fit=cover" />
 <title>Buyline — Pakistan's #1 Online Shopping Destination</title>
 <meta name="description" content="Buyline — Pakistan's #1 Premium Online Shopping Store. Fashion, Electronics & More." />
