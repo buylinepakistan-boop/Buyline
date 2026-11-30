@@ -44,23 +44,22 @@ jobs:
             done
           done
       - run: npx cap sync android
-      - name: Build + sign APK
+      - name: Build + sign APK (hamesha ek hi key, update purani app ke upar install hogi)
         env:
           KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          cd android && chmod +x gradlew && cd ..
-          if [ -n "$KS_B64" ]; then
-            (cd android && ./gradlew assembleRelease)
-            echo "$KS_B64" | base64 -d > buyline.keystore
-            BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-            $BT/zipalign -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
-            $BT/apksigner sign --ks buyline.keystore --ks-key-alias buyline --ks-pass env:KS_PASS --key-pass env:KS_PASS --out Buyline.apk aligned.apk
-            $BT/apksigner verify Buyline.apk
-          else
-            (cd android && ./gradlew assembleDebug)
-            cp android/app/build/outputs/apk/debug/app-debug.apk Buyline.apk
+          if [ -z "$KS_B64" ]; then
+            KS_B64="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"
+            KS_PASS="IEwQtOEICe1OJUPd"
           fi
+          export KS_PASS
+          (cd android && chmod +x gradlew && ./gradlew assembleRelease)
+          echo "$KS_B64" | base64 -d > buyline.keystore
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/zipalign -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          $BT/apksigner sign --ks buyline.keystore --ks-key-alias buyline --ks-pass env:KS_PASS --key-pass env:KS_PASS --out Buyline.apk aligned.apk
+          $BT/apksigner verify Buyline.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Buyline-APK
